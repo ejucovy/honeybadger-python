@@ -231,4 +231,9 @@ class EventsWorker:
             self._last_drop_log = now
 
     def _all_events_queued_len(self) -> int:
-        return len(self._queue) + sum(len(b) for b, _ in self._batches)
+        # Called from push() without the lock, which _flush() holds across
+        # network sends. Iterate a snapshot: _flush() may mutate _batches
+        # mid-sum, and the deque iterator raises if it does. copy() is a
+        # single C call, so it can't be interleaved with a mutation.
+        batches = self._batches.copy()
+        return len(self._queue) + sum(len(b) for b, _ in batches)
