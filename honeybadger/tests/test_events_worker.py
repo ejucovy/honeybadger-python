@@ -417,3 +417,33 @@ def test_worker_survives_bad_timeout_config(base_config):
     finally:
         cfg.events_timeout = 0.1
         w.shutdown()
+
+
+def test_push_survives_concurrent_flush(base_config):
+    """push() sizes the queue by iterating self._batches. If the worker thread
+    flushes mid-iteration, push() must not raise "deque mutated during
+    iteration" up into the caller (e.g. a request handler)."""
+    cfg = SimpleNamespace(**vars(base_config))
+    cfg.events_timeout = 60  # keep the worker's own thread idle
+    w = EventsWorker(connection=DummyConnection(), config=cfg)
+
+    flusher = threading.Thread(target=w._flush)
+
+    class FlushOnLen(list):
+        def __len__(self):
+            # push() is now mid-iteration over self._batches; flush from
+            # another thread. A flush that has to wait for push() is fine:
+            # give up after a moment and let push() carry on.
+            if flusher.ident is None:  # first call only
+                flusher.start()
+                flusher.join(0.2)
+            return super().__len__()
+
+    w._batches.append((FlushOnLen([{"id": 1}]), 0))
+    w._batches.append(([{"id": 2}], 0))
+
+    try:
+        assert w.push({"id": 3})
+    finally:
+        flusher.join(1)
+        w.shutdown()
